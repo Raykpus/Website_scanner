@@ -6,7 +6,7 @@ import ssl
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
-
+import re
 import dns.resolver
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -166,9 +166,13 @@ def scan_target(raw_url: str) -> dict:
     checks: list[dict] = []
 
     try:
-        current_url = normalize_url(raw_url)
-    except Exception as exc:
-        raise ValueError(f"Invalid URL: {exc}") from exc
+    current_url = normalize_url(raw_url)
+
+    #Validate the normalized URL before scanning.
+    current_url = validate_scan_url(current_url)
+
+except ValueError as exc:
+    raise ValueError(f"Invalid URL: {exc}") from exc
 
     checks.append(result(
         "URL validation", "PASS", current_url,
@@ -304,10 +308,63 @@ def scan_target(raw_url: str) -> dict:
 def health():
     return {"status": "ok", "service": "website-security-scanner", "version": "1.0.0"}
 
+def validate_scan_url(url: str) -> str:
 
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("URL cannot be empty")
+
+    url = url.strip()
+
+    try:
+        parsed = urlsplit(url)
+
+        if parsed.port is not None:
+            if not 1 <= parsed.port <= 65535:
+                raise ValueError("Invalid port")
+
+    except ValueError as exc:
+        raise ValueError("Invalid URL format") from exc
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Only HTTP and HTTPS URLs are allowed")
+
+    if not parsed.hostname or not parsed.netloc:
+        raise ValueError("Invalid URL: hostname is missing")
+
+    if parsed.username or parsed.password:
+        raise ValueError("URL credentials are not allowed")
+
+    hostname = parsed.hostname.rstrip(".")
+
+    try:
+        ipaddress.ip_address(hostname)
+
+    except ValueError:
+        labels = hostname.split(".")
+
+        if len(labels) < 2:
+            raise ValueError("Invalid hostname")
+
+        for label in labels:
+            if (
+                not label
+                or len(label) > 63
+                or label.startswith("-")
+                or label.endswith("-")
+                or not all(c.isalnum() or c == "-" for c in label)
+            ):
+                raise ValueError("Invalid hostname")
+
+    return url
 @app.post("/api/v1/scan")
 def scan(request: ScanRequest):
     try:
-        return scan_target(request.url)
+        validated_url = validate_scan_url(request.url)
+
+        return scan_target(validated_url)
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc)
+        ) from exc
