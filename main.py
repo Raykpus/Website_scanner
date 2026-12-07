@@ -384,6 +384,7 @@ def scan_target(raw_url: str) -> dict:
                 if hop >= MAX_REDIRECTS:
                     raise ValueError(f"More than {MAX_REDIRECTS} redirects were encountered.")
                 next_url = normalize_url(urljoin(current_url, location))
+                next_url = validate_scan_url(next_url)
                 redirect_chain.append({
                     "from": current_url,
                     "status_code": response.status_code,
