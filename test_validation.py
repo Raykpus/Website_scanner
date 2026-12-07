@@ -1,6 +1,6 @@
 import pytest
 
-from app.main import normalize_url, validate_scan_url
+from main import normalize_url, validate_scan_url
 
 
 def test_adds_https_scheme():
