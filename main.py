@@ -99,23 +99,40 @@ class PinnedNetworkBackend(httpcore.NetworkBackend):
         return self.backend.sleep(seconds)
 
 
-class PinnedHTTPTransport(httpx.HTTPTransport):
-    """HTTPX transport that uses a previously validated IP."""
+class PinnedHTTPTransport(httpx.BaseTransport):
+    """HTTP transport that connects only to a validated IP address."""
 
     def __init__(self, pinned_ip: str):
-        super().__init__(
-            verify=True,
-            trust_env=False,
-            retries=0,
-        )
-
-        self._pool.close()
-
-        self._pool = httpcore.ConnectionPool(
+        self.pool = httpcore.ConnectionPool(
             ssl_context=ssl.create_default_context(),
             network_backend=PinnedNetworkBackend(pinned_ip),
             retries=0,
         )
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        core_response = self.pool.request(
+            method=request.method,
+            url=str(request.url),
+            headers=request.headers.raw,
+            content=request.content,
+            extensions=request.extensions,
+        )
+
+        try:
+            body = core_response.read()
+
+            return httpx.Response(
+                status_code=core_response.status,
+                headers=core_response.headers,
+                content=body,
+                extensions=core_response.extensions,
+                request=request,
+            )
+        finally:
+            core_response.close()
+
+    def close(self) -> None:
+        self.pool.close()
 SECURITY_HEADERS = {
     "Strict-Transport-Security": "Helps enforce HTTPS connections.",
     "Content-Security-Policy": "Helps restrict the sources from which content can load.",
@@ -340,8 +357,12 @@ def scan_target(raw_url: str) -> dict:
 
                     break
 
-                except httpx.TransportError as exc:
-                     last_error = exc
+                except (
+                    httpcore.NetworkError,
+                    httpcore.TimeoutException,
+                    httpcore.ProtocolError,
+                ) as exc:
+                    last_error = exc
 
             if response is None:
                 raise ValueError(
