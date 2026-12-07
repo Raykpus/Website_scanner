@@ -110,16 +110,23 @@ class PinnedHTTPTransport(httpx.BaseTransport):
         )
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        core_response = self.pool.request(
+        core_request = httpcore.Request(
             method=request.method,
-            url=str(request.url),
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
             headers=request.headers.raw,
-            content=request.content,
+            content=request.stream,
             extensions=request.extensions,
         )
 
+        core_response = self.pool.handle_request(core_request)
+
         try:
-            body = core_response.read()
+            body = b"".join(core_response.stream)
 
             return httpx.Response(
                 status_code=core_response.status,
@@ -129,7 +136,7 @@ class PinnedHTTPTransport(httpx.BaseTransport):
                 request=request,
             )
         finally:
-            core_response.close()
+            core_response.stream.close()
 
     def close(self) -> None:
         self.pool.close()
@@ -198,7 +205,7 @@ def resolve_and_validate_host(host: str) -> list[str]:
                 addresses.extend(answer.to_text() for answer in answers)
             except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
                 continue
-                        except Exception as exc:
+            except Exception as exc:
                 raise ValueError(
                     f"DNS {family} lookup failed: {exc}"
                 ) from exc
