@@ -10,12 +10,36 @@ import re
 import dns.resolver
 import httpx
 import httpcore
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Depends,
+    Header,
+    Request
+)
 import os
 import secrets
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from pydantic import BaseModel, Field, HttpUrl
 
 app = FastAPI(title="Website Security Scanner", version="1.0.0")
+limiter = Limiter(
+    key_func=get_remote_address,
+    storage_uri=os.getenv(
+        "SCANNER_RATE_LIMIT_STORAGE_URI",
+        "memory://"
+    ),
+    headers_enabled=True
+)
+
+app.state.limiter = limiter
+
+app.add_exception_handler(
+    RateLimitExceeded,
+    _rate_limit_exceeded_handler
+)
 def require_api_key(
     x_api_key: str | None = Header(default=None, alias="X-API-Key")
 ):
@@ -471,12 +495,15 @@ def validate_scan_url(url: str) -> str:
 
     return url
 @app.post("/api/v1/scan")
+@limiter.limit("10/minute")
+@limiter.limit("100/hour")
 def scan(
-    request: ScanRequest,
+    request: Request,
+    scan_request: ScanRequest,
     authenticated: bool = Depends(require_api_key)
 ):
     try:
-        validated_url = validate_scan_url(request.url)
+        validated_url = validate_scan_url(scan_request.url)
 
         return scan_target(validated_url)
 
