@@ -171,7 +171,7 @@ def scan_target(raw_url: str) -> dict:
     #Validate the normalized URL before scanning.
     current_url = validate_scan_url(current_url)
 
-except ValueError as exc:
+    except ValueError as exc:
     raise ValueError(f"Invalid URL: {exc}") from exc
 
     checks.append(result(
