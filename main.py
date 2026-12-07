@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import re
 import dns.resolver
 import httpx
+import httpcore
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -17,7 +18,58 @@ app = FastAPI(title="Website Security Scanner", version="1.0.0")
 TIMEOUT_SECONDS = 8.0
 MAX_REDIRECTS = 5
 USER_AGENT = "WebsiteSecurityScanner/1.0"
+class PinnedNetworkBackend(httpcore.NetworkBackend):
+    """Connect only to an IP address already validated by the scanner."""
 
+    def __init__(self, pinned_ip: str):
+        self.pinned_ip = str(ipaddress.ip_address(pinned_ip))
+        self.backend = httpcore.SyncBackend()
+
+    def connect_tcp(
+        self,
+        host,
+        port,
+        timeout=None,
+        local_address=None,
+        socket_options=None,
+    ):
+        return self.backend.connect_tcp(
+            host=self.pinned_ip,
+            port=port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    def connect_unix_socket(
+        self,
+        path,
+        timeout=None,
+        socket_options=None,
+    ):
+        raise OSError("Unix socket connections are disabled.")
+
+    def sleep(self, seconds):
+        return self.backend.sleep(seconds)
+
+
+class PinnedHTTPTransport(httpx.HTTPTransport):
+    """HTTPX transport that uses a previously validated IP."""
+
+    def __init__(self, pinned_ip: str):
+        super().__init__(
+            verify=True,
+            trust_env=False,
+            retries=0,
+        )
+
+        self._pool.close()
+
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl.create_default_context(),
+            network_backend=PinnedNetworkBackend(pinned_ip),
+            retries=0,
+        )
 SECURITY_HEADERS = {
     "Strict-Transport-Security": "Helps enforce HTTPS connections.",
     "Content-Security-Policy": "Helps restrict the sources from which content can load.",
@@ -129,36 +181,59 @@ def dns_check(host: str) -> list[dict]:
     return output
 
 
-def tls_check(host: str, port: int) -> dict:
+def tls_check(host: str, port: int, addresses: list[str]) -> dict:
     context = ssl.create_default_context()
-    try:
-        with socket.create_connection((host, port), timeout=TIMEOUT_SECONDS) as raw:
-            with context.wrap_socket(raw, server_hostname=host) as secured:
-                cert = secured.getpeercert()
-                not_after = cert.get("notAfter")
-                expiry = None
-                if not_after:
-                    expiry_dt = datetime.strptime(
-                        not_after, "%b %d %H:%M:%S %Y %Z"
-                    ).replace(tzinfo=timezone.utc)
-                    expiry = expiry_dt.isoformat()
-                return result(
-                    "TLS certificate", "PASS",
-                    {
-                        "tls_version": secured.version(),
-                        "cipher": secured.cipher()[0] if secured.cipher() else None,
-                        "expires_at": expiry,
-                        "subject": cert.get("subject"),
-                        "issuer": cert.get("issuer"),
-                    },
-                    "A TLS connection was established and certificate validation succeeded."
-                )
-    except Exception as exc:
-        return result(
-            "TLS certificate", "FAIL", str(exc),
-            "A trusted TLS connection could not be established.",
-            "Install or renew a valid certificate and verify the certificate hostname and chain."
-        )
+    last_error = None
+
+    for address in addresses:
+        try:
+            with socket.create_connection(
+                (address, port),
+                timeout=TIMEOUT_SECONDS
+            ) as raw:
+
+                with context.wrap_socket(
+                    raw,
+                    server_hostname=host
+                ) as secured:
+
+                    cert = secured.getpeercert()
+                    not_after = cert.get("notAfter")
+                    expiry = None
+
+                    if not_after:
+                        expiry_dt = datetime.strptime(
+                            not_after,
+                            "%b %d %H:%M:%S %Y %Z"
+                        ).replace(tzinfo=timezone.utc)
+
+                        expiry = expiry_dt.isoformat()
+
+                    return result(
+                        "TLS certificate",
+                        "PASS",
+                        {
+                            "connected_ip": address,
+                            "tls_version": secured.version(),
+                            "cipher": secured.cipher()[0]
+                            if secured.cipher() else None,
+                            "expires_at": expiry,
+                            "subject": cert.get("subject"),
+                            "issuer": cert.get("issuer"),
+                        },
+                        "TLS connection succeeded using a validated IP address."
+                    )
+
+        except Exception as exc:
+            last_error = exc
+
+    return result(
+        "TLS certificate",
+        "FAIL",
+        str(last_error),
+        "A trusted TLS connection could not be established.",
+        "Check the certificate, hostname and TLS configuration."
+    )
 
 
 def scan_target(raw_url: str) -> dict:
@@ -172,7 +247,7 @@ def scan_target(raw_url: str) -> dict:
     current_url = validate_scan_url(current_url)
 
     except ValueError as exc:
-    raise ValueError(f"Invalid URL: {exc}") from exc
+        raise ValueError(f"Invalid URL: {exc}") from exc
 
     checks.append(result(
         "URL validation", "PASS", current_url,
@@ -200,16 +275,33 @@ def scan_target(raw_url: str) -> dict:
                 checks.extend(dns_check(host))
 
             if parts.scheme == "https" and hop == 0:
-                checks.append(tls_check(host, port))
+                checks.append(tls_check(host, port, addresses))
 
-            with httpx.Client(
-                timeout=TIMEOUT_SECONDS,
-                follow_redirects=False,
-                verify=True,
-                headers={"User-Agent": USER_AGENT},
-                trust_env=False,
-            ) as client:
-                response = client.get(current_url)
+            last_error = None
+            response = None
+
+            for pinned_ip in addresses:
+                try:
+                    transport = PinnedHTTPTransport(pinned_ip)
+
+                    with httpx.Client(
+                         transport=transport,
+                         timeout=TIMEOUT_SECONDS,
+                         follow_redirects=False,
+                         headers={"User-Agent": USER_AGENT},
+                         trust_env=False,
+                    ) as client:
+                         response = client.get(current_url)
+
+                    break
+
+                except httpx.TransportError as exc:
+                     last_error = exc
+
+            if response is None:
+                raise ValueError(
+                     f"Connection to validated IP addresses failed: {last_error}"
+                )
 
             final_url = current_url
             if response.status_code in {301, 302, 303, 307, 308}:
