@@ -4,3 +4,4 @@ httpx
 dnspython
 pydantic
 pytest
+httpcore>=1.0,<2.0
