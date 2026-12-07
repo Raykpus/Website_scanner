@@ -10,11 +10,33 @@ import re
 import dns.resolver
 import httpx
 import httpcore
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends, Header
+import os
+import secrets
 from pydantic import BaseModel, Field, HttpUrl
 
 app = FastAPI(title="Website Security Scanner", version="1.0.0")
+def require_api_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key")
+):
+    configured_key = os.getenv("SCANNER_API_KEY")
 
+    if not configured_key:
+        raise HTTPException(
+            status_code=503,
+            detail="API authentication is not configured."
+        )
+
+    if not x_api_key or not secrets.compare_digest(
+        x_api_key,
+        configured_key
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key."
+        )
+
+    return True
 TIMEOUT_SECONDS = 8.0
 MAX_REDIRECTS = 5
 USER_AGENT = "WebsiteSecurityScanner/1.0"
@@ -449,7 +471,10 @@ def validate_scan_url(url: str) -> str:
 
     return url
 @app.post("/api/v1/scan")
-def scan(request: ScanRequest):
+def scan(
+    request: ScanRequest,
+    authenticated: bool = Depends(require_api_key)
+):
     try:
         validated_url = validate_scan_url(request.url)
 
