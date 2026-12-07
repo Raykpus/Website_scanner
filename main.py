@@ -181,11 +181,10 @@ def resolve_and_validate_host(host: str) -> list[str]:
                 addresses.extend(answer.to_text() for answer in answers)
             except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
                 continue
-            except Exception as exc:
-                # A timeout or resolver failure is not treated as a safe empty answer.
-                if isinstance(exc, dns.resolver.NoNameservers):
-                    continue
-                raise ValueError(f"DNS {family} lookup failed: {exc}") from exc
+                        except Exception as exc:
+                raise ValueError(
+                    f"DNS {family} lookup failed: {exc}"
+                ) from exc
 
     if not addresses:
         raise ValueError("Hostname did not resolve to an IP address.")
@@ -287,10 +286,10 @@ def scan_target(raw_url: str) -> dict:
     checks: list[dict] = []
 
     try:
-    current_url = normalize_url(raw_url)
+        current_url = normalize_url(raw_url)
 
-    #Validate the normalized URL before scanning.
-    current_url = validate_scan_url(current_url)
+        # Validate the normalized URL before scanning.
+        current_url = validate_scan_url(current_url)
 
     except ValueError as exc:
         raise ValueError(f"Invalid URL: {exc}") from exc
