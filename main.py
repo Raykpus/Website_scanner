@@ -502,7 +502,8 @@ def scan(
     authenticated: bool = Depends(require_api_key)
 ):
     try:
-        validated_url = validate_scan_url(scan_request.url)
+        normalized_url = normalize_url(scan_request.url)
+        validated_url = validate_scan_url(normalized_url)
 
         return scan_target(validated_url)
 
