@@ -1,6 +1,11 @@
 import pytest
 
-from main import normalize_url, validate_scan_url
+from main import (
+    normalize_url,
+    validate_scan_url,
+    resolve_and_validate_host,
+    PinnedNetworkBackend,
+)
 
 
 def test_adds_https_scheme():
@@ -40,3 +45,29 @@ def test_rejects_missing_hostname():
 def test_rejects_empty_url():
     with pytest.raises(ValueError):
         normalize_url("")
+
+
+def test_blocks_private_ip():
+    with pytest.raises(ValueError):
+        resolve_and_validate_host("127.0.0.1")
+
+
+def test_transport_uses_pinned_ip():
+    backend = PinnedNetworkBackend("93.184.216.34")
+    captured = {}
+
+    class FakeBackend:
+        def connect_tcp(self, **kwargs):
+            captured.update(kwargs)
+            return "connected"
+
+    backend.backend = FakeBackend()
+
+    result = backend.connect_tcp(
+        host="attacker.example",
+        port=443,
+    )
+
+    assert result == "connected"
+    assert captured["host"] == "93.184.216.34"
+    assert captured["host"] != "attacker.example"
